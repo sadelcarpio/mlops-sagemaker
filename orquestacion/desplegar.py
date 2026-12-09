@@ -3,7 +3,7 @@
 Los valores de la infraestructura salen de Terraform: `make pipelines` los pasa solo.
 
 Uso:
-    ROL=... IMAGEN=... BUCKET=... uv run python -m orquestacion.desplegar
+    ROL=... IMAGEN=... BUCKET=... MLFLOW=... uv run python -m orquestacion.desplegar
 """
 import os
 
@@ -14,7 +14,7 @@ from orquestacion.pipelines import Entorno, pipeline_entrenamiento, pipeline_pre
 
 def main() -> None:
     entorno = Entorno(rol=os.environ["ROL"], imagen=os.environ["IMAGEN"], bucket=os.environ["BUCKET"],
-                      sesion=PipelineSession())
+                      mlflow=os.environ["MLFLOW"], sesion=PipelineSession())
     for pipeline in (pipeline_entrenamiento(entorno), pipeline_prediccion(entorno)):
         pipeline.upsert(role_arn=entorno.rol)  # upsert = crear si no existe, actualizar si existe
         print(f"[desplegar] pipeline {pipeline.name} listo")

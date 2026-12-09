@@ -1,7 +1,8 @@
 """Paso 3 - Evaluación: el error del modelo en las semanas de validación, que no vio al entrenar.
 
-Deja evaluacion.json. En SageMaker, el pipeline lee el MAPE de ese archivo para decidir si el
-modelo se aprueba (ver orquestacion/pipelines.py).
+Registra el experimento en MLflow (aunque el modelo después se rechace) y deja evaluacion.json.
+En SageMaker, el pipeline lee el MAPE de ese archivo para decidir si el modelo se aprueba
+(ver orquestacion/pipelines.py).
 
 Uso:
     uv run python -m pipeline.evaluate
@@ -14,6 +15,7 @@ import pandas as pd
 
 from pipeline import config
 from pipeline.features import FEATURES, crear_features
+from pipeline.registro import registrar_experimento
 from pipeline.train import cargar_modelo, inicio_validacion
 
 
@@ -43,11 +45,11 @@ def main(argv: list[str] | None = None) -> None:
     modelo, metadata = cargar_modelo(args.modelo)
     metricas = evaluar(diario, modelo, pd.Timestamp(metadata["entrenado_hasta"]))
 
+    modelo_uri = registrar_experimento(modelo, metadata, metricas)
+
     args.evaluacion.mkdir(parents=True, exist_ok=True)
-    (args.evaluacion / config.ARCHIVO_EVALUACION).write_text(json.dumps(metricas, indent=2))
-    if config.MLFLOW_TRACKING_URI:
-        from pipeline.registro import registrar_en_mlflow
-        registrar_en_mlflow(metadata, metricas)
+    evaluacion = {**metricas, "modelo_uri": modelo_uri}  # el paso Registrar necesita saber qué modelo es
+    (args.evaluacion / config.ARCHIVO_EVALUACION).write_text(json.dumps(evaluacion, indent=2))
     print(f"[evaluate] MAPE validación {metricas['mape']:.2f}% (COES {metricas['mape_coes']:.2f}%) "
           f"en {metricas['dias']} días")
 

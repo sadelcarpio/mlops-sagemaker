@@ -46,6 +46,7 @@ Para ver qué cambió entre dos etapas: `git diff v0-recap v1-terraform`.
 | `v0-recap` | El punto de partida: el sistema final del webinar 1 |
 | `v1-terraform` | La infraestructura como código: lo mismo que `deploy.sh`, pero con Terraform |
 | `v2-sagemaker` | La Lambda se reemplaza por dos pipelines de SageMaker: un modelo solo se publica si es bueno |
+| `v3-mlflow` | MLflow en la nube para todo el equipo: experimentos y registro de modelos con versiones |
 
 ## Los pipelines
 
@@ -54,16 +55,17 @@ Para ver qué cambió entre dos etapas: `git diff v0-recap v1-terraform`.
 La Lambda del webinar 1 hacía todo en un solo job. Ahora hay **dos pipelines de SageMaker**:
 
 ```
-Entrenamiento:  Ingesta -> Entrenamiento -> Evaluacion -> ¿MAPE <= 5%? -- sí --> Publicar
+Entrenamiento:  Ingesta -> Entrenamiento -> Evaluacion -> ¿MAPE <= 5%? -- sí --> Registrar
                                                                      \-- no --> Rechazado
 Prediccion:     Ingesta -> Prediccion          (todos los días a las 6:00 am, EventBridge Scheduler)
 ```
 
 - **Entrenamiento** (a demanda): entrena con los datos hasta una fecha, evalúa el modelo en las
-  4 semanas que no vio y **solo si el error es aceptable** lo publica en `s3://<bucket>/modelo-vigente/`.
-  Si no, la ejecución termina en `Rechazado` y el modelo vigente no cambia.
-- **Prediccion** (cada día): predice la demanda de hoy con el modelo vigente y deja
-  `s3://<bucket>/predicciones/<fecha>.json`.
+  4 semanas que no vio y **solo si el error es aceptable** lo registra en MLflow como una nueva
+  versión del modelo `demanda-sein`, con el alias `produccion`. Si no, la ejecución termina en
+  `Rechazado` y el modelo en producción no cambia.
+- **Prediccion** (cada día): predice la demanda de hoy con el modelo que tiene el alias
+  `produccion` y deja `s3://<bucket>/predicciones/<fecha>.json`.
 
 **Cada paso es un *processing job*:** SageMaker prende una máquina, copia las entradas desde S3,
 corre **nuestra imagen** con un comando (`python -m pipeline.train ...`), sube las salidas a S3 y
@@ -73,13 +75,11 @@ apaga la máquina. Cada paso es un script de `pipeline/` que también corre en t
 uv sync
 uv run python -m pipeline.ingest       # 1. descargar datos del COES          -> data/
 uv run python -m pipeline.train        # 2. entrenar                           -> data/modelo/
-uv run python -m pipeline.evaluate     # 3. evaluar                            -> data/evaluacion/
-uv run python -m pipeline.publicar     # 4. publicar                           -> data/modelo-vigente/
+uv run python -m pipeline.evaluate     # 3. evaluar y guardar el experimento   -> data/evaluacion/
+uv run python -m pipeline.registrar    # 4. registrar el modelo (alias produccion)
 uv run python -m pipeline.predict      # predecir la demanda de hoy            -> data/predicciones/
 
-# Para guardar cada evaluación en un MLflow local, antes de correr los pasos:
-export MLFLOW_TRACKING_URI=sqlite:///mlflow.db
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # experimentos en http://localhost:5000
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # tu MLflow local en http://localhost:5000
 ```
 
 ## El código
@@ -91,9 +91,9 @@ uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # experimentos en htt
 | `pipeline/features.py` | Construye las features. **La misma función** se usa al entrenar y al predecir |
 | `pipeline/train.py` | Entrena XGBoost, sin las últimas 4 semanas (quedan para evaluar) |
 | `pipeline/evaluate.py` | Mide el error en esas 4 semanas y deja `evaluacion.json` |
-| `pipeline/publicar.py` | Copia el modelo aprobado a la carpeta del modelo vigente |
-| `pipeline/predict.py` | Predice la demanda de un día con el modelo vigente |
-| `pipeline/registro.py` | Registra parámetros y métricas en MLflow (solo en tu laptop, por ahora) |
+| `pipeline/registrar.py` | Registra el modelo aprobado como nueva versión y le pone el alias `produccion` |
+| `pipeline/predict.py` | Predice la demanda de un día con el modelo en producción |
+| `pipeline/registro.py` | **Todo lo de MLflow:** guardar experimentos, registrar versiones, cargar el modelo en producción |
 | `orquestacion/pipelines.py` | **Los dos pipelines de SageMaker**: qué pasos, en qué orden, con qué entradas y salidas |
 | `orquestacion/desplegar.py` | Crea o actualiza los pipelines en SageMaker |
 
@@ -115,7 +115,9 @@ Los tests usan datos sintéticos y no necesitan internet ni AWS:
 - `tests/test_modelo.py`: el modelo funciona y **la evaluación usa días que no vio al entrenar**.
 - `tests/test_pasos.py`: los pasos encadenados como en SageMaker, cada uno leyendo las carpetas del anterior.
 - `tests/test_pipelines.py`: construye la definición de los pipelines (el JSON que recibe SageMaker)
-  y verifica, por ejemplo, que `Publicar` solo ocurre si se cumple la condición.
+  y verifica, por ejemplo, que `Registrar` solo ocurre si se cumple la condición.
+
+Cada test usa su propio MLflow en un archivo temporal: el mismo código que en la nube, sin AWS.
 
 ## En la nube (AWS)
 
@@ -127,7 +129,8 @@ aws login                      # o aws configure
 make desplegar                 # infraestructura (Terraform) + imagen (ECR) + pipelines (SageMaker)
 
 make entrenar                  # entrena con los datos hasta hoy: ~10 min
-make predecir                  # predice hoy con el modelo vigente
+make predecir                  # predice hoy con el modelo en producción
+make mlflow                    # un enlace a la interfaz de MLflow: experimentos y modelos
 make entrenar HASTA=2020-04-15 # "viaja en el tiempo": en plena cuarentena el modelo se rechaza
 
 make destruir                  # borra todo al terminar
@@ -143,7 +146,8 @@ La infraestructura está en `infra/`, escrita en Terraform:
 |---|---|
 | `infra/main.tf` | El bucket S3 y el repositorio de imágenes (ECR) |
 | `infra/sagemaker.tf` | El rol con el que corren los pipelines y la programación diaria de la predicción |
-| `infra/outputs.tf` | Los valores que necesitamos afuera: bucket, repositorio, rol |
+| `infra/mlflow.tf` | La MLflow App del proyecto y el rol con el que guarda los modelos en S3 |
+| `infra/outputs.tf` | Los valores que necesitamos afuera: bucket, repositorio, rol, MLflow |
 
 **Quién hace qué:** Terraform crea la infraestructura (bucket, roles, ECR). Los pipelines los
 crea `make pipelines` con el SDK de Python (`orquestacion/`), porque se escriben en Python junto al
@@ -159,9 +163,30 @@ código del modelo. Docker construye la imagen.
 
 **Costo:** cada paso usa una `ml.t3.medium` (~US$ 0.05 por hora) durante unos minutos: una
 ejecución del pipeline de entrenamiento cuesta menos de un centavo. S3 y ECR: centavos al mes.
+La MLflow App es *serverless* y, según AWS, no tiene costo adicional (ojo: los antiguos *MLflow
+Tracking Servers* sí se cobran por hora, aunque nadie los use).
 
 > Si todavía tienes desplegado el webinar 1, bórralo antes con su `infra/destroy.sh`: los recursos
 > se llaman igual y Terraform no puede crear algo que ya existe.
+
+## MLflow en la nube
+
+En el webinar 1, MLflow era un archivo en la laptop (`mlflow.db`). Ahora el proyecto tiene una
+**MLflow App** de SageMaker que comparte todo el equipo (`make mlflow` da el enlace):
+
+- **Experimentos:** cada ejecución del pipeline de entrenamiento deja una corrida con sus
+  parámetros, su MAPE y el modelo, **incluidas las rechazadas**. Así se comparan todos los intentos.
+- **Modelos:** cada modelo aprobado es una nueva **versión** de `demanda-sein`. El alias
+  `produccion` apunta a la versión que usa la predicción diaria.
+
+**Volver a la versión anterior** (si el modelo nuevo resulta malo): en la interfaz de MLflow,
+mueve el alias `produccion` a la versión anterior. La predicción de mañana ya la usa. No hay que
+reentrenar ni desplegar nada.
+
+El código no sabe dónde está MLflow: lo decide la variable `MLFLOW_TRACKING_URI`. En tu laptop es
+`sqlite:///mlflow.db`; en SageMaker, el ARN de la MLflow App (lo pone `orquestacion/pipelines.py`).
+Para usar el MLflow de la nube desde tu laptop:
+`export MLFLOW_TRACKING_URI=$(terraform -chdir=infra output -raw mlflow)`.
 
 ## Preguntas frecuentes
 

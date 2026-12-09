@@ -47,6 +47,8 @@ resource "aws_iam_role_policy" "sagemaker" {
         Resource = "arn:aws:logs:${var.region}:${local.cuenta}:log-group:/aws/sagemaker/*"
       },
       { Effect = "Allow", Action = "cloudwatch:PutMetricData", Resource = "*" },
+      # ...y usa el MLflow del proyecto: experimentos y registro de modelos
+      { Effect = "Allow", Action = "sagemaker:CallMlflowAppApi", Resource = aws_sagemaker_mlflow_app.mlflow.arn },
     ]
   })
 }

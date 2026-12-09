@@ -1,4 +1,4 @@
-"""Datos de prueba: 3 años de demanda sintética con patrón semanal. Sin internet ni MLflow."""
+"""Datos de prueba: 3 años de demanda sintética con patrón semanal. Sin internet ni AWS."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,8 +7,9 @@ from pipeline import config
 
 
 @pytest.fixture
-def datos(monkeypatch):
-    monkeypatch.setattr(config, "MLFLOW_TRACKING_URI", "")  # sin MLflow en los tests
+def datos(tmp_path, monkeypatch):
+    # Cada test tiene su propio MLflow: un archivo en su carpeta temporal
+    monkeypatch.setattr(config, "MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path}/mlflow.db")
 
     fechas = pd.date_range("2017-01-01", "2019-12-31", freq="D", name="fecha")
     rng = np.random.default_rng(42)

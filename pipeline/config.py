@@ -5,9 +5,10 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-# Registro de experimentos (MLflow). Sin la variable, no se registra nada: así corren los pasos en
-# SageMaker, que todavía no tiene un MLflow. En tu laptop: export MLFLOW_TRACKING_URI=sqlite:///mlflow.db
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "")
+# Dónde vive MLflow (experimentos y registro de modelos). Ya no es opcional: el modelo en producción
+# vive ahí. En tu laptop, un archivo local; en SageMaker, el ARN de la MLflow App del proyecto
+# (lo pone orquestacion/pipelines.py).
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 
 # Datos: desde qué año descargar
 PRIMER_ANIO = 2016
