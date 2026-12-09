@@ -1,0 +1,84 @@
+name: CD
+
+# Cada cambio que llega a main (siempre por un PR revisado) se despliega solo:
+#
+#   tests -> desplegar -> entrenar -> [una persona aprueba] -> promover
+#
+# Cada paso solo corre si el anterior terminó bien.
+on:
+  push:
+    branches: [main]
+
+# Un despliegue a la vez: si llegan dos merges seguidos, el segundo espera al primero
+concurrency:
+  group: cd
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # para entrar a AWS con OIDC
+  contents: read
+
+env:
+  ROL: arn:aws:iam::${{ vars.AWS_CUENTA }}:role/demanda-sein-github-despliegue
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test
+
+  # La infraestructura, la imagen (etiquetada con este commit) y los pipelines que la usan
+  desplegar:
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17"
+          terraform_wrapper: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROL }}
+          aws-region: us-east-1
+
+      - run: make init
+      - run: terraform -chdir=infra apply -input=false -auto-approve
+      - run: make imagen
+      - run: make pipelines
+
+  # Entrena con el código nuevo. Si el modelo se rechaza (MAPE > umbral), el CD se detiene aquí
+  entrenar:
+    needs: desplegar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROL }}
+          aws-region: us-east-1
+
+      - run: make entrenar
+
+  # El modelo aprobado por el pipeline ("candidato") pasa a producción... cuando una persona lo
+  # aprueba: el environment "produccion" de GitHub pide esa aprobación antes de correr este job.
+  promover:
+    needs: entrenar
+    environment: produccion
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17"
+          terraform_wrapper: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROL }}
+          aws-region: us-east-1
+
+      - run: make promover

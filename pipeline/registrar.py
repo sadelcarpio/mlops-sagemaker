@@ -1,7 +1,7 @@
 """Paso 4 - Registrar: el modelo aprobado entra al registro de modelos de MLflow como una nueva
-versión de "demanda-sein", y el alias "produccion" pasa a apuntar a ella.
+versión de "demanda-sein", con el alias "candidato".
 
-Desde ese momento la predicción diaria usa este modelo.
+Todavía NO está en producción: falta que una persona lo apruebe (pipeline/promover.py).
 
 Uso:
     uv run python -m pipeline.registrar
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from pipeline import config
-from pipeline.registro import ALIAS, MODELO, registrar_modelo
+from pipeline.registro import CANDIDATO, MODELO, registrar_modelo
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> None:
 
     evaluacion = json.loads((args.evaluacion / config.ARCHIVO_EVALUACION).read_text())
     version = registrar_modelo(evaluacion["modelo_uri"])
-    print(f"[registrar] {MODELO} versión {version} (MAPE {evaluacion['mape']:.2f}%) -> alias '{ALIAS}'")
+    print(f"[registrar] {MODELO} versión {version} (MAPE {evaluacion['mape']:.2f}%) -> alias '{CANDIDATO}'")
 
 
 if __name__ == "__main__":

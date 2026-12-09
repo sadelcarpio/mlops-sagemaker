@@ -74,14 +74,14 @@ MEDIO = TAM / 2
 grupo(30, 150, 370, 470, "Desarrollo", "#7D8998", punteado=True)
 laptop(130, 340, "Científico de datos", "uv · pipeline/ · orquestacion/")
 icono("onprem/mlops/mlflow.png", 130, 210, "MLflow local", "sqlite: para experimentar")
-icono("onprem/ci/github-actions.png", 310, 340, "GitHub Actions", "CI: ruff + pytest")
-icono("onprem/iac/terraform.png", 310, 530, "make desplegar", "Terraform · Docker · SDK")
+icono("onprem/ci/github-actions.png", 310, 340, "GitHub Actions", "PR: tests + plan")
+icono("onprem/iac/terraform.png", 310, 530, "CD (rama main)", "Terraform · Docker · SDK")
 
 flecha((130, 340 - 26), (130, 210 + MEDIO + 40), punteada=True)
 flecha((130 + 34, 340), (310 - MEDIO - 4, 340))
 paso(220, 340, "A", tipo="despliegue")
-flecha((130, 340 + MEDIO + 42), (130, 530), (310 - MEDIO - 4, 530))
-paso(130, 482, "B", tipo="despliegue")
+flecha((310, 340 + MEDIO + 42), (310, 530 - MEDIO - 6))
+paso(310, 452, "B", tipo="despliegue")
 
 # Fuente externa
 icono("onprem/network/internet.png", 860, 62, "Portal del COES", "demanda cada 30 min")
@@ -118,17 +118,18 @@ diario = ["EventBridge Scheduler lanza el pipeline de predicción.",
           "Se predice la demanda de hoy.",
           "La predicción queda en S3 (un archivo por día).",
           "Cada paso deja sus logs en CloudWatch."]
-despliegue = ["git push: GitHub Actions corre lint y tests en el contenedor.",
-              "make desplegar: Terraform, imagen a ECR y pipelines.",
+despliegue = ["Pull request: GitHub Actions corre los tests y comenta el terraform plan.",
+              "Merge a main: Terraform, imagen a ECR (etiqueta = commit) y pipelines.",
               "Cada paso corre esa imagen (la misma probada en CI).",
-              "make entrenar: registra el modelo en MLflow solo si MAPE ≤ 5%."]
+              "CD entrena: si MAPE ≤ 5%, el modelo queda en MLflow como candidato.",
+              "Una persona aprueba en GitHub: el candidato pasa a producción."]
 texto(30, 668, "Cada día (automático)", tam=14, peso="bold", ancla="start")
 for i, linea in enumerate(diario):
     paso(44, 696 + i * 30, str(i + 1))
     texto(68, 701 + i * 30, linea, tam=13, ancla="start")
 texto(720, 668, "Desarrollo y despliegue", tam=14, peso="bold", ancla="start")
 for i, linea in enumerate(despliegue):
-    paso(734, 696 + i * 30, "ABCD"[i], tipo="despliegue")
+    paso(734, 696 + i * 30, "ABCDE"[i], tipo="despliegue")
     texto(758, 701 + i * 30, linea, tam=13, ancla="start")
 
 ANCHO, ALTO = 1360, 880
