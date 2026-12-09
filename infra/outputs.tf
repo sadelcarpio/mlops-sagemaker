@@ -8,6 +8,6 @@ output "bucket" {
   value = aws_s3_bucket.datos.bucket
 }
 
-output "funcion" {
-  value = aws_lambda_function.job_diario.function_name
+output "rol_sagemaker" {
+  value = aws_iam_role.sagemaker.arn
 }

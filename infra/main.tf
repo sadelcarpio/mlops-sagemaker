@@ -48,10 +48,4 @@ resource "aws_ecr_repository" "imagen" {
   name         = local.nombre
   force_delete = true # igual: se borra aunque tenga imágenes
 }
-
-# La imagen la construye y la sube `make imagen` (Terraform no construye imágenes).
-# Aquí solo leemos su huella (digest): si subes una imagen nueva, `terraform plan` lo detecta.
-data "aws_ecr_image" "imagen" {
-  repository_name = aws_ecr_repository.imagen.name
-  image_tag       = "latest"
-}
+# La imagen la construye y la sube `make imagen` (Terraform no construye imágenes)

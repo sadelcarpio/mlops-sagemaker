@@ -45,47 +45,57 @@ Para ver qué cambió entre dos etapas: `git diff v0-recap v1-terraform`.
 |---|---|
 | `v0-recap` | El punto de partida: el sistema final del webinar 1 |
 | `v1-terraform` | La infraestructura como código: lo mismo que `deploy.sh`, pero con Terraform |
+| `v2-sagemaker` | La Lambda se reemplaza por dos pipelines de SageMaker: un modelo solo se publica si es bueno |
 
-## Cómo correrlo
+## Los pipelines
 
-Requisitos: Python 3.12 y [uv](https://docs.astral.sh/uv/).
+![Arquitectura](docs/arquitectura.png)
+
+La Lambda del webinar 1 hacía todo en un solo job. Ahora hay **dos pipelines de SageMaker**:
+
+```
+Entrenamiento:  Ingesta -> Entrenamiento -> Evaluacion -> ¿MAPE <= 5%? -- sí --> Publicar
+                                                                     \-- no --> Rechazado
+Prediccion:     Ingesta -> Prediccion          (todos los días a las 6:00 am, EventBridge Scheduler)
+```
+
+- **Entrenamiento** (a demanda): entrena con los datos hasta una fecha, evalúa el modelo en las
+  4 semanas que no vio y **solo si el error es aceptable** lo publica en `s3://<bucket>/modelo-vigente/`.
+  Si no, la ejecución termina en `Rechazado` y el modelo vigente no cambia.
+- **Prediccion** (cada día): predice la demanda de hoy con el modelo vigente y deja
+  `s3://<bucket>/predicciones/<fecha>.json`.
+
+**Cada paso es un *processing job*:** SageMaker prende una máquina, copia las entradas desde S3,
+corre **nuestra imagen** con un comando (`python -m pipeline.train ...`), sube las salidas a S3 y
+apaga la máquina. Cada paso es un script de `pipeline/` que también corre en tu laptop:
 
 ```bash
 uv sync
+uv run python -m pipeline.ingest       # 1. descargar datos del COES          -> data/
+uv run python -m pipeline.train        # 2. entrenar                           -> data/modelo/
+uv run python -m pipeline.evaluate     # 3. evaluar                            -> data/evaluacion/
+uv run python -m pipeline.publicar     # 4. publicar                           -> data/modelo-vigente/
+uv run python -m pipeline.predict      # predecir la demanda de hoy            -> data/predicciones/
 
-# El notebook original
-uv run jupyter lab notebooks/01_modelo_demanda.ipynb
-
-# El pipeline, paso a paso
-uv run python -m pipeline.ingest       # 1. descargar datos del COES (la 1ra vez, todo desde 2016)
-uv run python -m pipeline.train        # 2. entrenar (y registrar en MLflow)
-uv run python -m pipeline.predict      # 3. predecir la demanda de hoy
-
-# O todo junto, como corre cada día en la nube
-uv run python -m pipeline.job_diario
-
-# La demo: simular nov-2019 a jul-2020 día por día (~30 s) -> simulacion_2020.png
-uv run python -m pipeline.simular
-uv run mlflow ui --backend-store-uri sqlite:///mlflow_simulacion.db   # los reentrenamientos en MLflow
-
-# Ver los experimentos (parámetros y métricas de cada entrenamiento) en http://localhost:5000
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
+# Para guardar cada evaluación en un MLflow local, antes de correr los pasos:
+export MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # experimentos en http://localhost:5000
 ```
 
 ## El código
 
 | Archivo | Qué hace |
 |---|---|
-| `pipeline/config.py` | Toda la configuración en un solo lugar |
+| `pipeline/config.py` | Toda la configuración en un solo lugar, incluidos los nombres de archivo entre pasos |
 | `pipeline/ingest.py` | Descarga la demanda cada 30 min del COES y la convierte en un valor por día |
 | `pipeline/features.py` | Construye las features. **La misma función** se usa al entrenar y al predecir |
-| `pipeline/train.py` | Entrena XGBoost con validación temporal y guarda el modelo |
-| `pipeline/registro.py` | Registra parámetros y métricas de cada entrenamiento en MLflow, para comparar experimentos |
-| `pipeline/predict.py` | Predice la demanda de un día y guarda la predicción |
-| `pipeline/monitor.py` | Compara predicciones con la realidad: error de los últimos 7 días y alerta |
-| `pipeline/job_diario.py` | El job de cada día: ingesta, monitoreo, reentrenamiento si hay alerta, predicción |
-| `pipeline/aws.py` | Punto de entrada de la Lambda: trae `data/` de S3, corre el job y la devuelve |
-| `pipeline/simular.py` | "Viaja en el tiempo": corre el job día por día durante 2020 y grafica |
+| `pipeline/train.py` | Entrena XGBoost, sin las últimas 4 semanas (quedan para evaluar) |
+| `pipeline/evaluate.py` | Mide el error en esas 4 semanas y deja `evaluacion.json` |
+| `pipeline/publicar.py` | Copia el modelo aprobado a la carpeta del modelo vigente |
+| `pipeline/predict.py` | Predice la demanda de un día con el modelo vigente |
+| `pipeline/registro.py` | Registra parámetros y métricas en MLflow (solo en tu laptop, por ahora) |
+| `orquestacion/pipelines.py` | **Los dos pipelines de SageMaker**: qué pasos, en qué orden, con qué entradas y salidas |
+| `orquestacion/desplegar.py` | Crea o actualiza los pipelines en SageMaker |
 
 ## Tests y CI
 
@@ -97,81 +107,92 @@ make test-rapido   # lint + tests en tu máquina, sin Docker (para iterar rápid
 El `Makefile` es la única fuente de verdad: CI solo llama a `make test`, así que si pasa en tu
 máquina, pasa en CI.
 
-El `Dockerfile` tiene dos etapas: `produccion` (solo lo necesario para correr el pipeline) y
-`tests` (la misma imagen + pytest + los tests). Así probamos exactamente lo que se despliega.
+El `Dockerfile` tiene dos etapas: `produccion` (la imagen que corren los pasos de SageMaker) y
+`tests` (la misma imagen + pytest + el SDK de SageMaker + los tests).
 
-Los tests (`tests/`) usan datos sintéticos, no necesitan internet y verifican lo que más duele
-si se rompe: que el dato de las 00:00 vaya al día correcto, que las features nunca usen el día que
-se quiere predecir, y que entrenar y predecir funcionen de punta a punta.
+Los tests usan datos sintéticos y no necesitan internet ni AWS:
+
+- `tests/test_modelo.py`: el modelo funciona y **la evaluación usa días que no vio al entrenar**.
+- `tests/test_pasos.py`: los pasos encadenados como en SageMaker, cada uno leyendo las carpetas del anterior.
+- `tests/test_pipelines.py`: construye la definición de los pipelines (el JSON que recibe SageMaker)
+  y verifica, por ejemplo, que `Publicar` solo ocurre si se cumple la condición.
 
 ## En la nube (AWS)
 
-![Arquitectura](docs/arquitectura.png)
+Requisitos: una cuenta de AWS, la [CLI de AWS](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+[Terraform](https://developer.hashicorp.com/terraform/install) y Docker.
 
-Todos los días a las 6:00 am (hora de Lima), EventBridge Scheduler invoca la Lambda. La Lambda trae
-la carpeta `data/` desde S3, descarga los datos de ayer del COES, monitorea, reentrena si hay alerta,
-predice y devuelve `data/` a S3. El diagrama se genera con código (`docs/arquitectura.py`): íconos oficiales de AWS, posiciones a mano.
+```bash
+aws login                      # o aws configure
+make desplegar                 # infraestructura (Terraform) + imagen (ECR) + pipelines (SageMaker)
 
-Toda la infraestructura está en `infra/`, escrita en [Terraform](https://developer.hashicorp.com/terraform/install):
+make entrenar                  # entrena con los datos hasta hoy: ~10 min
+make predecir                  # predice hoy con el modelo vigente
+make entrenar HASTA=2020-04-15 # "viaja en el tiempo": en plena cuarentena el modelo se rechaza
+
+make destruir                  # borra todo al terminar
+```
+
+Las ejecuciones se ven en **SageMaker Studio → Pipelines** (el grafo de pasos, sus logs y sus
+parámetros) o con `aws sagemaker list-pipeline-executions --pipeline-name demanda-entrenamiento`.
+Las predicciones: `aws s3 ls s3://demanda-sein-<cuenta>/predicciones/`.
+
+La infraestructura está en `infra/`, escrita en Terraform:
 
 | Archivo | Qué crea |
 |---|---|
 | `infra/main.tf` | El bucket S3 y el repositorio de imágenes (ECR) |
-| `infra/lambda.tf` | La Lambda, su rol (con acceso solo a su bucket) y la programación diaria |
-| `infra/outputs.tf` | Los valores que necesitamos afuera: el nombre del bucket, la URL del repositorio |
+| `infra/sagemaker.tf` | El rol con el que corren los pipelines y la programación diaria de la predicción |
+| `infra/outputs.tf` | Los valores que necesitamos afuera: bucket, repositorio, rol |
 
-```bash
-aws login                 # o aws configure
-make desplegar            # crea todo (la primera vez) o actualiza lo que cambió
-aws lambda invoke --function-name demanda-sein --cli-read-timeout 310 respuesta.json && cat respuesta.json
-make destruir             # borra todo al terminar
-```
-
-`make desplegar` tiene 3 pasos porque hay un orden obligado: la Lambda necesita la imagen, y la
-imagen necesita el repositorio donde vivir. Por eso primero crea solo el repositorio
-(`terraform apply -target=...`, Terraform avisará que es un uso excepcional), luego sube la imagen
-y al final crea todo lo demás.
+**Quién hace qué:** Terraform crea la infraestructura (bucket, roles, ECR). Los pipelines los
+crea `make pipelines` con el SDK de Python (`orquestacion/`), porque se escriben en Python junto al
+código del modelo. Docker construye la imagen.
 
 **Terraform vs. el script de bash:**
 
 - **Declarado, no ordenado.** `deploy.sh` decía *qué hacer* ("si no existe el rol, créalo").
   Los archivos `.tf` dicen *cómo debe quedar*; Terraform compara con lo que hay y hace solo lo necesario.
-- **`terraform plan` antes de tocar nada.** Muestra qué se va a crear, cambiar o borrar. Cambia
-  `memory_size` en `infra/lambda.tf` y corre `terraform -chdir=infra plan`: verás un solo cambio.
+- **`terraform plan` antes de tocar nada.** Muestra qué se va a crear, cambiar o borrar.
 - **Sabe qué creó.** Lo guarda en el *estado* (`infra/terraform.tfstate`, fuera de git).
   Por eso `make destruir` borra todo sin una lista a mano como `destroy.sh`.
-- **Detecta imágenes nuevas.** La Lambda apunta a la *huella* (digest) de la imagen. Si cambias
-  el código y corres `make desplegar`, el plan muestra que la Lambda se actualiza.
+
+**Costo:** cada paso usa una `ml.t3.medium` (~US$ 0.05 por hora) durante unos minutos: una
+ejecución del pipeline de entrenamiento cuesta menos de un centavo. S3 y ECR: centavos al mes.
 
 > Si todavía tienes desplegado el webinar 1, bórralo antes con su `infra/destroy.sh`: los recursos
 > se llaman igual y Terraform no puede crear algo que ya existe.
 
-La Lambda corre la **misma imagen** que se probó en CI (etapa `produccion` del `Dockerfile`).
-Costo: prácticamente cero (una ejecución de ~1 minuto al día y unos pocos MB en S3).
-
-**¿Por qué la hora de Lima en el código?** Los servidores en la nube corren en UTC: después de
-las 7 pm en Perú, para el servidor ya es "mañana". Este bug apareció de verdad al probar la
-Lambda; ahora tiene su test (`tests/test_job_diario.py`).
-
-**El modelo:** la demanda promedio de un día se predice con la de los 14 días anteriores
-(`lag_1` ... `lag_14`) y el día de la semana. XGBoost no sabe nada de tiempo: convertimos la
-serie en una tabla con `shift()`. Benchmark: el pronóstico oficial del COES.
-
 ## Preguntas frecuentes
 
-**¿Por qué monitorear el error y no el drift de los datos?** En series de tiempo la distribución
-de los datos cambia siempre (verano vs. invierno): un detector de drift sobre los inputs alertaría
-todo el tiempo. Como aquí el valor real llega al día siguiente, medimos directamente lo que importa:
-el error. En problemas donde la respuesta tarda meses (por ejemplo, la mora de un crédito), no hay
-esa suerte y se vigila el drift de los datos como señal temprana.
+**¿Por qué el pipeline de entrenamiento puede rechazar un modelo?** En el webinar 1 el modelo
+nuevo reemplazaba al anterior sin revisión. Ahora tiene que pasar una prueba: su error en las 4
+semanas que no vio debe ser de 5% o menos (el parámetro `UmbralMape`). Pruébalo con
+`make entrenar HASTA=2020-04-15`: esas 4 semanas son la cuarentena, el modelo se equivoca ~20% y
+el pipeline termina en `Rechazado`.
 
-**¿Por qué esperar 7 días antes de dar una alerta?** Para no reaccionar a un solo día raro
-(un feriado dispara el error de ese día) y darle a cada modelo nuevo una oportunidad justa.
+**¿Por qué se publica el modelo que se evaluó, y no uno reentrenado con todos los datos?**
+Porque lo que se aprobó debe ser exactamente lo que llega a producción. Si después de evaluar
+reentrenáramos con las 4 semanas extra, publicaríamos un modelo que nadie evaluó.
 
-**¿Por qué reentrenar cuando hay alerta y no cada semana?** Reentrenar "a ciegas" cuesta y
-puede empeorar un modelo que funcionaba bien. Reentrenar por alerta responde a lo que pasa en el
-mundo. En la versión `v3-nuevos-datos` el job reentrenaba cada 7 días: compáralo con `git diff
-v3-nuevos-datos v4-monitoreo -- pipeline/job_diario.py`.
+**¿Por qué todos los pasos son processing jobs, incluso el entrenamiento?** SageMaker tiene
+también *training jobs*, pensados para GPUs, entrenamiento distribuido o búsqueda de
+hiperparámetros. Aquí no hace falta nada de eso, y así cada paso funciona igual: nuestra imagen
++ un comando.
+
+**¿Por qué la ingesta descarga todo el histórico cada vez?** Son ~30 segundos y así cada
+ejecución es independiente: no depende de lo que dejó la anterior.
+
+**¿Por qué el SDK v2 de SageMaker y no el v3?** La v3 cambió buena parte de la API y, al
+preparar este webinar, todavía tenía errores al definir pipelines con processing jobs. La v2
+sigue recibiendo actualizaciones y es la que usan casi todos los ejemplos que encontrarás.
+
+**¿Por qué la hora de Lima en el código?** Los servidores en la nube corren en UTC: después de
+las 7 pm en Perú, para el servidor ya es "mañana" (`config.hoy()`, con su test).
+
+**¿Qué pasó con el monitoreo del webinar 1?** Queda fuera de este webinar, que se enfoca en la
+infraestructura y el despliegue. La idea es la misma: si el error de la última semana supera el
+umbral, ejecutar el pipeline de entrenamiento.
 
 **¿Por qué XGBoost falla tanto con la cuarentena?** Los árboles no extrapolan: nunca vieron una
 demanda de 4,000 MW y no pueden predecirla. Hasta que se reentrenan con datos nuevos.

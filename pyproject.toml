@@ -1,11 +1,10 @@
 [project]
-name = "mlops-webinar"
+name = "mlops-sagemaker"
 version = "0.1.0"
-description = "MLOps en la práctica: pronóstico de la demanda eléctrica del SEIN (Perú)"
+description = "MLOps en AWS: SageMaker Pipelines, Terraform y CI/CD (demanda eléctrica del SEIN, Perú)"
 requires-python = ">=3.12"
-# Lo que necesita el pipeline para correr
+# Lo que necesita el código del modelo para correr (va en la imagen Docker)
 dependencies = [
-    "boto3>=1.40.0",
     "pandas>=3.1.1",
     "pyarrow>=26.0.1",
     "requests>=2.34.2",
@@ -14,10 +13,16 @@ dependencies = [
 ]
 
 [dependency-groups]
+# Para definir y desplegar los pipelines de SageMaker (NO va en la imagen: corre en tu laptop o en CI)
+orquestacion = [
+    "sagemaker>=2.257,<3",
+    "botocore[crt]",  # para usar las credenciales de `aws login` desde Python
+]
 # Tests y lint (se instalan en la imagen de tests)
 test = [
     "pytest>=9.0.0",
     "ruff>=0.14.0",
+    { include-group = "orquestacion" },
 ]
 # Solo para experimentar en tu máquina
 dev = [

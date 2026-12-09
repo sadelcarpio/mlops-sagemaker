@@ -1,10 +1,14 @@
 """Paso 1 - Ingesta: descarga la demanda del COES y la guarda como un valor por día.
 
-La primera vez descarga todo desde PRIMER_ANIO. Las siguientes, solo lo que falta.
+Siempre descarga todo desde PRIMER_ANIO (~30 segundos): así cada ejecución del pipeline es
+independiente de las anteriores.
 
 Uso:
-    uv run python -m pipeline.ingest
+    uv run python -m pipeline.ingest                 # deja data/demanda_diaria.parquet
 """
+import argparse
+from pathlib import Path
+
 import pandas as pd
 import requests
 
@@ -37,24 +41,21 @@ def a_diario(df30: pd.DataFrame) -> pd.DataFrame:
     return diario[agrupado["demanda"].count() == 48]
 
 
-def ingestar() -> pd.DataFrame:
-    archivo = config.ruta("demanda_diaria.parquet")
-    if archivo.exists():
-        actual = pd.read_parquet(archivo)
-        desde_anio = actual.index.max().year  # volvemos a bajar el último año (son segundos)
-    else:
-        actual, desde_anio = None, config.PRIMER_ANIO
+def ingestar(carpeta: Path) -> pd.DataFrame:
+    anios = range(config.PRIMER_ANIO, config.hoy().year + 1)
+    diario = a_diario(pd.concat(descargar_anio(anio) for anio in anios))
 
-    anios = range(desde_anio, config.hoy().year + 1)
-    nuevo = a_diario(pd.concat(descargar_anio(anio) for anio in anios))
-    if actual is not None:
-        nuevo = pd.concat([actual[actual.index < nuevo.index.min()], nuevo])
+    carpeta.mkdir(parents=True, exist_ok=True)
+    diario.to_parquet(carpeta / config.ARCHIVO_DATOS)
+    print(f"[ingest] {len(diario):,} días, de {diario.index.min():%Y-%m-%d} a {diario.index.max():%Y-%m-%d}")
+    return diario
 
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    nuevo.to_parquet(archivo)
-    print(f"[ingest] {len(nuevo):,} días, de {nuevo.index.min():%Y-%m-%d} a {nuevo.index.max():%Y-%m-%d}")
-    return nuevo
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--datos", type=Path, default=Path("data"), help="carpeta de salida")
+    ingestar(parser.parse_args(argv).datos)
 
 
 if __name__ == "__main__":
-    ingestar()
+    main()
