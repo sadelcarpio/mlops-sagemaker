@@ -75,7 +75,7 @@ grupo(30, 150, 370, 470, "Desarrollo", "#7D8998", punteado=True)
 laptop(130, 340, "Científico de datos", "uv · notebook · pipeline/")
 icono("onprem/mlops/mlflow.png", 130, 210, "MLflow", "experimentos (local)")
 icono("onprem/ci/github-actions.png", 310, 340, "GitHub Actions", "CI: ruff + pytest")
-icono("onprem/container/docker.png", 310, 530, "deploy.sh", "docker build + push")
+icono("onprem/iac/terraform.png", 310, 530, "make desplegar", "Terraform + imagen a ECR")
 
 flecha((130, 340 - 26), (130, 210 + MEDIO + 40), punteada=True)
 flecha((130 + 34, 340), (310 - MEDIO - 4, 340))
@@ -95,7 +95,7 @@ icono("aws/storage/simple-storage-service-s3.png", 1160, 340, "Amazon S3", "data
 icono("aws/compute/ec2-container-registry.png", 570, 530, "Amazon ECR", "imagen del pipeline")
 icono("aws/management/cloudwatch-logs.png", 1160, 530, "Amazon CloudWatch Logs")
 
-flecha((310 + MEDIO + 4, 530), (570 - MEDIO - 6, 530))  # deploy.sh -> ECR
+flecha((310 + MEDIO + 4, 530), (570 - MEDIO - 6, 530))  # make desplegar -> ECR
 flecha((570 + MEDIO + 6, 340), (860 - MEDIO - 6, 340))  # scheduler -> Lambda
 paso(715, 340, "1")
 flecha((1160 - MEDIO - 6, 326), (860 + MEDIO + 6, 326))  # S3 -> Lambda
@@ -118,7 +118,7 @@ diario = ["EventBridge Scheduler invoca la Lambda todos los días.",
           "Devuelve a S3 la data actualizada.",
           "Registra los logs de la ejecución en CloudWatch."]
 despliegue = ["git push: GitHub Actions corre lint y tests en el contenedor.",
-              "deploy.sh construye la imagen y la sube a ECR.",
+              "make desplegar: Terraform crea todo y sube la imagen.",
               "La Lambda usa esa imagen (la misma probada en CI)."]
 texto(30, 668, "Cada día (automático)", tam=14, peso="bold", ancla="start")
 for i, linea in enumerate(diario):

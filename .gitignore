@@ -5,3 +5,6 @@ __pycache__/
 data/
 mlflow*.db
 mlruns/
+infra/.terraform/
+*.tfstate
+*.tfstate.*

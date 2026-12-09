@@ -27,7 +27,7 @@ En el webinar 1 lo construimos en 5 etapas:
 
 **Lo que le falta para un equipo:**
 
-1. **La infraestructura se crea con un script de bash** (`infra/deploy.sh`): 84 líneas de "si no
+1. **La infraestructura se crea con un script de bash** (`deploy.sh`): 84 líneas de "si no
    existe, créalo". Nadie sabe con certeza qué hay desplegado ni qué cambiará al correrlo otra vez.
 2. **MLflow vive en la laptop** (`mlflow.db`): los experimentos no se comparten con el equipo.
 3. **El modelo nuevo reemplaza al anterior sin que nadie lo revise.** No hay registro de versiones
@@ -35,6 +35,16 @@ En el webinar 1 lo construimos en 5 etapas:
 4. **Desplegar es manual:** alguien corre `deploy.sh` desde su laptop, con sus credenciales.
 
 Este webinar resuelve esos cuatro puntos, uno por etapa.
+
+## El proyecto, paso a paso
+
+Cada etapa es un tag de git. Para ver una etapa: `git checkout <tag>`.
+Para ver qué cambió entre dos etapas: `git diff v0-recap v1-terraform`.
+
+| Tag | Qué agrega |
+|---|---|
+| `v0-recap` | El punto de partida: el sistema final del webinar 1 |
+| `v1-terraform` | La infraestructura como código: lo mismo que `deploy.sh`, pero con Terraform |
 
 ## Cómo correrlo
 
@@ -102,12 +112,39 @@ Todos los días a las 6:00 am (hora de Lima), EventBridge Scheduler invoca la La
 la carpeta `data/` desde S3, descarga los datos de ayer del COES, monitorea, reentrena si hay alerta,
 predice y devuelve `data/` a S3. El diagrama se genera con código (`docs/arquitectura.py`): íconos oficiales de AWS, posiciones a mano.
 
+Toda la infraestructura está en `infra/`, escrita en [Terraform](https://developer.hashicorp.com/terraform/install):
+
+| Archivo | Qué crea |
+|---|---|
+| `infra/main.tf` | El bucket S3 y el repositorio de imágenes (ECR) |
+| `infra/lambda.tf` | La Lambda, su rol (con acceso solo a su bucket) y la programación diaria |
+| `infra/outputs.tf` | Los valores que necesitamos afuera: el nombre del bucket, la URL del repositorio |
+
 ```bash
 aws login                 # o aws configure
-./infra/deploy.sh         # crea el bucket, la imagen, la Lambda, los roles y la programación diaria
+make desplegar            # crea todo (la primera vez) o actualiza lo que cambió
 aws lambda invoke --function-name demanda-sein --cli-read-timeout 310 respuesta.json && cat respuesta.json
-./infra/destroy.sh        # borra todo al terminar
+make destruir             # borra todo al terminar
 ```
+
+`make desplegar` tiene 3 pasos porque hay un orden obligado: la Lambda necesita la imagen, y la
+imagen necesita el repositorio donde vivir. Por eso primero crea solo el repositorio
+(`terraform apply -target=...`, Terraform avisará que es un uso excepcional), luego sube la imagen
+y al final crea todo lo demás.
+
+**Terraform vs. el script de bash:**
+
+- **Declarado, no ordenado.** `deploy.sh` decía *qué hacer* ("si no existe el rol, créalo").
+  Los archivos `.tf` dicen *cómo debe quedar*; Terraform compara con lo que hay y hace solo lo necesario.
+- **`terraform plan` antes de tocar nada.** Muestra qué se va a crear, cambiar o borrar. Cambia
+  `memory_size` en `infra/lambda.tf` y corre `terraform -chdir=infra plan`: verás un solo cambio.
+- **Sabe qué creó.** Lo guarda en el *estado* (`infra/terraform.tfstate`, fuera de git).
+  Por eso `make destruir` borra todo sin una lista a mano como `destroy.sh`.
+- **Detecta imágenes nuevas.** La Lambda apunta a la *huella* (digest) de la imagen. Si cambias
+  el código y corres `make desplegar`, el plan muestra que la Lambda se actualiza.
+
+> Si todavía tienes desplegado el webinar 1, bórralo antes con su `infra/destroy.sh`: los recursos
+> se llaman igual y Terraform no puede crear algo que ya existe.
 
 La Lambda corre la **misma imagen** que se probó en CI (etapa `produccion` del `Dockerfile`).
 Costo: prácticamente cero (una ejecución de ~1 minuto al día y unos pocos MB en S3).
