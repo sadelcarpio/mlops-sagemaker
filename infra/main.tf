@@ -15,6 +15,14 @@ terraform {
       version = "~> 6.0"
     }
   }
+
+  # El estado vive en S3 (lo crea infra/bootstrap): tú y GitHub Actions ven el mismo.
+  # El bucket depende de la cuenta, así que lo pasa `make init`.
+  backend "s3" {
+    key          = "infra.tfstate"
+    region       = "us-east-1"
+    use_lockfile = true # mientras alguien aplica cambios, nadie más puede
+  }
 }
 
 variable "region" {

@@ -2,13 +2,56 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Lint y tests dentro del contenedor (lo mismo que `make test` en local)
         run: make test
+
+  # En cada PR: qué cambiaría en AWS si se aprueba, como un comentario en el PR.
+  # Con un rol de SOLO LECTURA: un PR nunca puede cambiar nada en la cuenta.
+  terraform-plan:
+    # Un PR que viene de un fork no puede entrar a nuestra cuenta de AWS (GitHub no le da el token)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write      # para pedirle a GitHub el token OIDC con el que entramos a AWS
+      contents: read
+      pull-requests: write # para comentar el plan en el PR
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17"
+          terraform_wrapper: false
+
+      - name: Entrar a AWS con OIDC (sin claves guardadas)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_CUENTA }}:role/demanda-sein-github-plan
+          aws-region: us-east-1
+
+      - name: Formato
+        run: terraform fmt -check -recursive infra
+
+      - name: Plan
+        run: make plan
+
+      - name: Comentar el plan en el PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '#### `terraform plan`'
+            echo '```'
+            terraform -chdir=infra show -no-color plan.tfplan
+            echo '```'
+          } > plan.md
+          gh pr comment ${{ github.event.number }} --edit-last --create-if-none --body-file plan.md
