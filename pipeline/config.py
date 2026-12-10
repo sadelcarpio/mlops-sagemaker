@@ -1,30 +1,31 @@
 """Configuración del proyecto, en un solo lugar."""
 import os
 from datetime import UTC, date, datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-# Carpeta donde viven los datos, el modelo y las predicciones
-DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
+import pandas as pd
 
-# Historial de predicciones: lo escribe predict, una fila por día
-ARCHIVO_PREDICCIONES = "predicciones.parquet"
+# Registro de experimentos (MLflow). Sin la variable, no se registra nada: así corren los pasos en
+# SageMaker, que todavía no tiene un MLflow. En tu laptop: export MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "")
 
-# Registro de experimentos (MLflow). Vacío = no registrar (por ejemplo, en la Lambda)
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
-
-# Datos: desde qué año descargar la primera vez
+# Datos: desde qué año descargar
 PRIMER_ANIO = 2016
 
 # Modelo: la demanda de los últimos N días predice la de mañana
 N_LAGS = 14
 ANIOS_ENTRENAMIENTO = 3
-DIAS_VALIDACION = 28
+DIAS_VALIDACION = 28  # las últimas 4 semanas NO se usan para entrenar: con ellas se evalúa
 PARAMS_XGB = {"n_estimators": 400, "max_depth": 4, "learning_rate": 0.05}
 
+# Un modelo se aprueba solo si su error en validación no supera este umbral
+UMBRAL_MAPE = 5.0  # %
 
-def ruta(nombre: str) -> Path:
-    return DATA_DIR / nombre
+# Los archivos que un paso le deja al siguiente (el "contrato" entre los pasos)
+ARCHIVO_DATOS = "demanda_diaria.parquet"
+ARCHIVO_MODELO = "modelo.json"
+ARCHIVO_METADATA = "metadata.json"
+ARCHIVO_EVALUACION = "evaluacion.json"
 
 
 def hoy(ahora: datetime | None = None) -> date:
@@ -32,3 +33,8 @@ def hoy(ahora: datetime | None = None) -> date:
     de las 7 pm de Lima ya es "mañana"."""
     ahora = ahora or datetime.now(UTC)
     return ahora.astimezone(ZoneInfo("America/Lima")).date()
+
+
+def fecha(texto: str) -> pd.Timestamp:
+    """Una fecha escrita como '2020-04-15', o la palabra 'hoy'."""
+    return pd.Timestamp(hoy() if texto == "hoy" else texto)

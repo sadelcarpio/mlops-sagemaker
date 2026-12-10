@@ -72,10 +72,10 @@ MEDIO = TAM / 2
 
 # Desarrollo
 grupo(30, 150, 370, 470, "Desarrollo", "#7D8998", punteado=True)
-laptop(130, 340, "Científico de datos", "uv · notebook · pipeline/")
+laptop(130, 340, "Científico de datos", "uv · pipeline/ · orquestacion/")
 icono("onprem/mlops/mlflow.png", 130, 210, "MLflow", "experimentos (local)")
 icono("onprem/ci/github-actions.png", 310, 340, "GitHub Actions", "CI: ruff + pytest")
-icono("onprem/container/docker.png", 310, 530, "deploy.sh", "docker build + push")
+icono("onprem/iac/terraform.png", 310, 530, "make desplegar", "Terraform · Docker · SDK")
 
 flecha((130, 340 - 26), (130, 210 + MEDIO + 40), punteada=True)
 flecha((130 + 34, 340), (310 - MEDIO - 4, 340))
@@ -90,43 +90,44 @@ icono("onprem/network/internet.png", 860, 62, "Portal del COES", "demanda cada 3
 grupo(450, 150, 880, 470, "AWS Cloud · us-east-1", "#232F3E")
 icono("aws/integration/eventbridge-scheduler.png", 570, 340, "Amazon EventBridge Scheduler",
       "6:00 am hora de Lima")
-icono("aws/compute/lambda.png", 860, 340, "AWS Lambda", "job diario (imagen Docker)")
-icono("aws/storage/simple-storage-service-s3.png", 1160, 340, "Amazon S3", "data/: demanda · modelo · predicciones")
-icono("aws/compute/ec2-container-registry.png", 570, 530, "Amazon ECR", "imagen del pipeline")
+icono("aws/ml/sagemaker.png", 860, 340, "SageMaker Pipelines", "entrenamiento · predicción")
+icono("aws/storage/simple-storage-service-s3.png", 1160, 340, "Amazon S3", "modelo vigente · predicciones")
+icono("aws/compute/ec2-container-registry.png", 570, 530, "Amazon ECR", "imagen de los pasos")
 icono("aws/management/cloudwatch-logs.png", 1160, 530, "Amazon CloudWatch Logs")
 
-flecha((310 + MEDIO + 4, 530), (570 - MEDIO - 6, 530))  # deploy.sh -> ECR
-flecha((570 + MEDIO + 6, 340), (860 - MEDIO - 6, 340))  # scheduler -> Lambda
+flecha((310 + MEDIO + 4, 530), (570 - MEDIO - 6, 530))  # make desplegar -> ECR
+flecha((570 + MEDIO + 6, 340), (860 - MEDIO - 6, 340))  # scheduler -> SageMaker
 paso(715, 340, "1")
-flecha((1160 - MEDIO - 6, 326), (860 + MEDIO + 6, 326))  # S3 -> Lambda
-paso(1010, 326, "2")
-flecha((860, 62 + MEDIO + 44), (860, 340 - MEDIO - 6))  # COES -> Lambda
-paso(860, 210, "3")
+flecha((1160 - MEDIO - 6, 326), (860 + MEDIO + 6, 326))  # S3 -> SageMaker
+paso(1010, 326, "3")
+flecha((860, 62 + MEDIO + 44), (860, 340 - MEDIO - 6))  # COES -> SageMaker
+paso(860, 210, "2")
 paso(904, 296, "4")
-flecha((860 + MEDIO + 6, 354), (1160 - MEDIO - 6, 354))  # Lambda -> S3
+flecha((860 + MEDIO + 6, 354), (1160 - MEDIO - 6, 354))  # SageMaker -> S3
 paso(1010, 354, "5")
-flecha((880, 340 + MEDIO + 42), (880, 530), (1160 - MEDIO - 6, 530))  # Lambda -> CloudWatch
+flecha((880, 340 + MEDIO + 42), (880, 530), (1160 - MEDIO - 6, 530))  # SageMaker -> CloudWatch
 paso(1010, 530, "6")
-flecha((570 + MEDIO + 6, 530), (840, 530), (840, 340 + MEDIO + 42))  # ECR -> Lambda
+flecha((570 + MEDIO + 6, 530), (840, 530), (840, 340 + MEDIO + 42))  # ECR -> SageMaker
 paso(715, 530, "C", tipo="despliegue")
 
 # Leyenda
-diario = ["EventBridge Scheduler invoca la Lambda todos los días.",
-          "La Lambda trae data/ desde S3: histórico, modelo y predicciones.",
-          "Descarga del COES la demanda de ayer.",
-          "Predice la demanda de hoy (la primera vez, entrena el modelo).",
-          "Devuelve a S3 la data actualizada.",
-          "Registra los logs de la ejecución en CloudWatch."]
+diario = ["EventBridge Scheduler lanza el pipeline de predicción.",
+          "La ingesta descarga del COES la demanda histórica.",
+          "El paso de predicción lee el modelo vigente desde S3.",
+          "Se predice la demanda de hoy.",
+          "La predicción queda en S3 (un archivo por día).",
+          "Cada paso deja sus logs en CloudWatch."]
 despliegue = ["git push: GitHub Actions corre lint y tests en el contenedor.",
-              "deploy.sh construye la imagen y la sube a ECR.",
-              "La Lambda usa esa imagen (la misma probada en CI)."]
+              "make desplegar: Terraform, imagen a ECR y pipelines.",
+              "Cada paso corre esa imagen (la misma probada en CI).",
+              "make entrenar: publica el modelo en S3 solo si MAPE ≤ 5%."]
 texto(30, 668, "Cada día (automático)", tam=14, peso="bold", ancla="start")
 for i, linea in enumerate(diario):
     paso(44, 696 + i * 30, str(i + 1))
     texto(68, 701 + i * 30, linea, tam=13, ancla="start")
 texto(720, 668, "Desarrollo y despliegue", tam=14, peso="bold", ancla="start")
 for i, linea in enumerate(despliegue):
-    paso(734, 696 + i * 30, "ABC"[i], tipo="despliegue")
+    paso(734, 696 + i * 30, "ABCD"[i], tipo="despliegue")
     texto(758, 701 + i * 30, linea, tam=13, ancla="start")
 
 ANCHO, ALTO = 1360, 880

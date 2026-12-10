@@ -1,0 +1,51 @@
+# Infraestructura del proyecto, como código.
+#
+# Lo mismo que hacía infra/deploy.sh en el webinar 1, pero DECLARADO: describimos cómo debe
+# quedar la cuenta de AWS y Terraform calcula qué crear, cambiar o borrar para llegar ahí.
+#
+#   terraform plan     -> muestra los cambios, sin tocar nada
+#   terraform apply    -> los aplica
+#   terraform destroy  -> borra todo lo que está aquí
+
+terraform {
+  required_version = ">= 1.10"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+
+variable "region" {
+  type    = string
+  default = "us-east-1"
+}
+
+provider "aws" {
+  region = var.region
+}
+
+data "aws_caller_identity" "actual" {}
+
+locals {
+  nombre = "demanda-sein"
+  cuenta = data.aws_caller_identity.actual.account_id
+}
+
+# ---------------------------------------------------------------------------------------------
+# Bucket S3: aquí viven los datos, el modelo y las predicciones (la carpeta data/)
+# ---------------------------------------------------------------------------------------------
+resource "aws_s3_bucket" "datos" {
+  bucket        = "${local.nombre}-${local.cuenta}"
+  force_destroy = true # terraform destroy lo borra aunque tenga archivos (es un demo)
+}
+
+# ---------------------------------------------------------------------------------------------
+# Repositorio de imágenes Docker (ECR)
+# ---------------------------------------------------------------------------------------------
+resource "aws_ecr_repository" "imagen" {
+  name         = local.nombre
+  force_delete = true # igual: se borra aunque tenga imágenes
+}
+# La imagen la construye y la sube `make imagen` (Terraform no construye imágenes)
