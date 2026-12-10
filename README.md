@@ -47,6 +47,7 @@ Para ver qué cambió entre dos etapas: `git diff v0-recap v1-sagemaker`.
 | `v1-sagemaker` | `deploy.sh` y la Lambda se reemplazan por Terraform y dos pipelines de SageMaker: un modelo solo se publica si es bueno |
 | `v2-mlflow` | MLflow en la nube para todo el equipo: experimentos y registro de modelos con versiones |
 | `v3-ci` | Cada PR corre los tests y muestra su `terraform plan`. GitHub entra a AWS sin claves (OIDC) |
+| `v4-cd` | Cada merge a main se despliega y entrena solo; el modelo llega a producción cuando una persona lo aprueba |
 
 ## Los pipelines
 
@@ -62,8 +63,9 @@ Prediccion:     Ingesta -> Prediccion          (todos los días a las 6:00 am, E
 
 - **Entrenamiento** (a demanda): entrena con los datos hasta una fecha, evalúa el modelo en las
   4 semanas que no vio y **solo si el error es aceptable** lo registra en MLflow como una nueva
-  versión del modelo `demanda-sein`, con el alias `produccion`. Si no, la ejecución termina en
-  `Rechazado` y el modelo en producción no cambia.
+  versión del modelo `demanda-sein`, con el alias `candidato`. Si no, la ejecución termina en
+  `Rechazado`. En los dos casos el modelo en producción no cambia: para eso, una persona tiene
+  que aprobar el candidato (ver [CD](#cd-de-main-a-producción)).
 - **Prediccion** (cada día): predice la demanda de hoy con el modelo que tiene el alias
   `produccion` y deja `s3://<bucket>/predicciones/<fecha>.json`.
 
@@ -76,7 +78,8 @@ uv sync
 uv run python -m pipeline.ingest       # 1. descargar datos del COES          -> data/
 uv run python -m pipeline.train        # 2. entrenar                           -> data/modelo/
 uv run python -m pipeline.evaluate     # 3. evaluar y guardar el experimento   -> data/evaluacion/
-uv run python -m pipeline.registrar    # 4. registrar el modelo (alias produccion)
+uv run python -m pipeline.registrar    # 4. registrar el modelo (alias candidato)
+uv run python -m pipeline.promover     # aprobarlo: el candidato pasa a produccion
 uv run python -m pipeline.predict      # predecir la demanda de hoy            -> data/predicciones/
 
 uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # tu MLflow local en http://localhost:5000
@@ -91,11 +94,13 @@ uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # tu MLflow local en 
 | `pipeline/features.py` | Construye las features. **La misma función** se usa al entrenar y al predecir |
 | `pipeline/train.py` | Entrena XGBoost, sin las últimas 4 semanas (quedan para evaluar) |
 | `pipeline/evaluate.py` | Mide el error en esas 4 semanas y deja `evaluacion.json` |
-| `pipeline/registrar.py` | Registra el modelo aprobado como nueva versión y le pone el alias `produccion` |
+| `pipeline/registrar.py` | Registra el modelo aprobado como nueva versión, con el alias `candidato` |
+| `pipeline/promover.py` | Pone el candidato en producción (lo corre el CD después de la aprobación) |
 | `pipeline/predict.py` | Predice la demanda de un día con el modelo en producción |
-| `pipeline/registro.py` | **Todo lo de MLflow:** guardar experimentos, registrar versiones, cargar el modelo en producción |
+| `pipeline/registro.py` | **Todo lo de MLflow:** guardar experimentos, registrar versiones, promover, cargar el modelo en producción |
 | `orquestacion/pipelines.py` | **Los dos pipelines de SageMaker**: qué pasos, en qué orden, con qué entradas y salidas |
 | `orquestacion/desplegar.py` | Crea o actualiza los pipelines en SageMaker |
+| `orquestacion/ejecutar.py` | Ejecuta un pipeline y espera a que termine; falla si el pipeline falla |
 
 ## Tests y CI
 
@@ -129,7 +134,8 @@ aws login                      # o aws configure
 make bootstrap GITHUB=usuario/repo   # una sola vez: el bucket del estado y el rol de GitHub Actions
 make desplegar                 # infraestructura (Terraform) + imagen (ECR) + pipelines (SageMaker)
 
-make entrenar                  # entrena con los datos hasta hoy: ~10 min
+make entrenar                  # entrena con los datos hasta hoy: ~10 min (espera a que termine)
+make promover                  # pone en producción el modelo que aprobó el pipeline
 make predecir                  # predice hoy con el modelo en producción
 make mlflow                    # un enlace a la interfaz de MLflow: experimentos y modelos
 make entrenar HASTA=2020-04-15 # "viaja en el tiempo": en plena cuarentena el modelo se rechaza
@@ -179,7 +185,8 @@ En el webinar 1, MLflow era un archivo en la laptop (`mlflow.db`). Ahora el proy
 - **Experimentos:** cada ejecución del pipeline de entrenamiento deja una corrida con sus
   parámetros, su MAPE y el modelo, **incluidas las rechazadas**. Así se comparan todos los intentos.
 - **Modelos:** cada modelo aprobado es una nueva **versión** de `demanda-sein`. El alias
-  `produccion` apunta a la versión que usa la predicción diaria.
+  `candidato` apunta a la última que aprobó el pipeline; el alias `produccion`, a la que usa la
+  predicción diaria (desde la v4, una persona aprueba ese paso).
 
 **Volver a la versión anterior** (si el modelo nuevo resulta malo): en la interfaz de MLflow,
 mueve el alias `produccion` a la versión anterior. La predicción de mañana ya la usa. No hay que
@@ -226,6 +233,49 @@ gh variable set AWS_CUENTA --body <id de tu cuenta> # para que el workflow sepa 
 > Si ya desplegaste la v2, tu estado está en `infra/terraform.tfstate`. Para moverlo al bucket:
 > `terraform -chdir=infra init -migrate-state -backend-config=bucket=demanda-sein-terraform-<cuenta>`
 
+## CD: de main a producción
+
+Cuando un PR se aprueba y llega a main, GitHub Actions (`.github/workflows/cd.yml`) hace solo lo
+que antes hacíamos a mano:
+
+```
+tests -> desplegar -> entrenar -> [una persona aprueba] -> promover
+```
+
+1. **tests:** otra vez `make test`, ahora sobre el código que quedó en main.
+2. **desplegar:** `terraform apply`, la imagen a ECR y los pipelines. La imagen se etiqueta con
+   el commit (`demanda-sein:7542ebb`): cada pipeline dice exactamente qué código corre, y volver
+   atrás es desplegar el commit anterior.
+3. **entrenar:** ejecuta el pipeline de entrenamiento con el código nuevo y espera a que termine.
+   Si el modelo se rechaza, el CD se detiene aquí y producción no cambia.
+4. **promover:** el modelo aprobado por el pipeline quedó en MLflow como `candidato`. Este job usa
+   el *environment* `produccion` de GitHub, que **espera a que una persona lo apruebe** (en la
+   pestaña Actions). Recién entonces el alias `produccion` pasa a esa versión y la predicción del
+   día siguiente ya la usa.
+
+Hay dos controles: uno automático (el MAPE, en el pipeline) y uno humano (la aprobación, en
+GitHub). Quien aprueba puede mirar antes el experimento en MLflow (`make mlflow`).
+
+**De dónde salió cada modelo.** Cada experimento en MLflow tiene dos etiquetas: `commit` (el
+código y la imagen con que se entrenó) y `ejecucion` (la ejecución del pipeline en SageMaker, con
+sus logs). Desde una versión del modelo se llega a su corrida, y de ahí al commit en GitHub.
+
+| Qué | Dónde queda |
+|---|---|
+| Parámetros, métricas, modelo, commit y ejecución | MLflow (experimento y versión del modelo) |
+| Quién aprobó el paso a producción, y cuándo | GitHub Actions (environment `produccion`) |
+| Qué cambió en la infraestructura | El PR (comentario del plan) |
+| Los pasos de cada ejecución y sus logs | SageMaker Pipelines y CloudWatch |
+| Las predicciones, con la versión del modelo que las hizo | S3 (`predicciones/<fecha>.json`) |
+
+**Los permisos.** El CD usa el rol `demanda-sein-github-despliegue`, que solo confía en la rama
+`main` y en el environment `produccion`. Como Terraform crea roles de IAM, ese rol necesita
+permisos de administrador: lo que lo protege es **quién puede llegar a main**. Por eso conviene
+proteger la rama (Settings → Rules): solo por PR, con los checks de CI en verde.
+
+Para usarlo en tu propio fork, además de lo de la v3: crea el environment `produccion` en
+Settings → Environments, con tu usuario como *required reviewer* y solo la rama `main`.
+
 ## Preguntas frecuentes
 
 **¿Por qué el pipeline de entrenamiento puede rechazar un modelo?** En el webinar 1 el modelo
@@ -261,6 +311,15 @@ umbral, ejecutar el pipeline de entrenamiento.
 cada ARN del `terraform plan` que se comenta en los PRs. Lo que protege la cuenta son los roles y
 en quién confían. Igual no está escrito en el código (`vars.AWS_CUENTA`), para que el repo
 funcione en cualquier cuenta.
+
+**¿Por qué no se promueve solo, si ya pasó el umbral del MAPE?** El umbral detecta un modelo
+claramente malo, pero no todo: un cambio en los datos, una semana atípica, una métrica que mira
+otra cosa. Con la aprobación, alguien responde por cada versión que llega a producción. Si el
+equipo confía en el umbral, quitar el environment del job `promover` lo vuelve automático.
+
+**¿Por qué el CD reentrena en cada merge?** Porque cambiar el código (features, parámetros,
+dependencias) cambia el modelo, y ese modelo tiene que pasar por el mismo umbral y la misma
+aprobación. Cuesta menos de un centavo.
 
 **¿Por qué XGBoost falla tanto con la cuarentena?** Los árboles no extrapolan: nunca vieron una
 demanda de 4,000 MW y no pueden predecirla. Hasta que se reentrenan con datos nuevos.

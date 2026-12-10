@@ -35,6 +35,7 @@ class Entorno:
     imagen: str  # la imagen Docker en ECR
     bucket: str  # el bucket S3 del proyecto
     mlflow: str  # el ARN de la MLflow App: experimentos y registro de modelos
+    commit: str  # el commit del código (y de la imagen): queda anotado en cada experimento
     sesion: PipelineSession
 
 
@@ -96,6 +97,8 @@ def pipeline_entrenamiento(entorno: Entorno) -> Pipeline:
     evaluacion = paso(entorno, "Evaluacion", "pipeline.evaluate",
                       entradas={"datos": salida(ingesta, "datos"), "modelo": salida(entrenamiento, "modelo")},
                       salidas={"evaluacion": None},
+                      # de dónde sale el modelo: queda anotado en el experimento de MLflow
+                      argumentos=["--commit", entorno.commit, "--ejecucion", ExecutionVariables.PIPELINE_EXECUTION_ID],
                       archivos=[archivo_evaluacion])
     registrar = paso(entorno, "Registrar", "pipeline.registrar",
                      entradas={"evaluacion": salida(evaluacion, "evaluacion")})

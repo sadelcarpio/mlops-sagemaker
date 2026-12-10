@@ -15,7 +15,7 @@ def entorno():
     boto = boto3.Session(aws_access_key_id="falsa", aws_secret_access_key="falsa", region_name="us-east-1")
     sesion = PipelineSession(boto_session=boto)
     return Entorno(rol="arn:aws:iam::123456789012:role/prueba", imagen="imagen:prueba", bucket="bucket-prueba",
-                   mlflow="arn:mlflow:prueba", sesion=sesion)
+                   mlflow="arn:mlflow:prueba", commit="abc1234", sesion=sesion)
 
 
 def pasos(pipeline) -> dict:
@@ -43,3 +43,9 @@ def test_todos_los_pasos_usan_la_misma_imagen_y_el_mismo_mlflow(entorno):
             if paso["Type"] == "Processing":
                 assert paso["Arguments"]["AppSpecification"]["ImageUri"] == "imagen:prueba"
                 assert paso["Arguments"]["Environment"]["MLFLOW_TRACKING_URI"] == "arn:mlflow:prueba"
+
+
+def test_la_evaluacion_anota_de_que_commit_sale_el_modelo(entorno):
+    argumentos = pasos(pipeline_entrenamiento(entorno))["Evaluacion"]["Arguments"]["AppSpecification"]["ContainerArguments"]
+    assert argumentos[argumentos.index("--commit") + 1] == "abc1234"
+    assert "--ejecucion" in argumentos  # el ID lo pone SageMaker al ejecutar

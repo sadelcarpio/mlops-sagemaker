@@ -7,12 +7,14 @@
 #   make desplegar          crea o actualiza todo en AWS: infraestructura, imagen y pipelines
 #   make entrenar           ejecuta el pipeline de entrenamiento (HASTA=2020-04-15 para "viajar en el tiempo")
 #   make predecir           ejecuta el pipeline de predicción (FECHA=2020-04-20, por defecto hoy)
+#   make promover           pone en producción el último modelo aprobado por el pipeline ("candidato")
 #   make mlflow             un enlace a la interfaz de MLflow
 #   make destruir           borra todo lo que creó `make desplegar`
-.PHONY: test test-rapido formato bootstrap init plan desplegar imagen pipelines entrenar predecir mlflow destruir
+.PHONY: test test-rapido formato bootstrap init plan desplegar imagen pipelines entrenar predecir promover mlflow destruir
 
 TF = terraform -chdir=infra
 CUENTA = $(shell aws sts get-caller-identity --query Account --output text)
+ETIQUETA = $(shell git rev-parse --short HEAD)
 HASTA ?= hoy
 FECHA ?= hoy
 
@@ -45,26 +47,28 @@ desplegar: init
 	$(MAKE) imagen        # 2. la imagen con el código
 	$(MAKE) pipelines     # 3. los pipelines
 
-imagen:  ## construye la imagen de producción y la sube a ECR
+imagen:  ## construye la imagen de producción y la sube a ECR, etiquetada con el commit
 	REPO=$$($(TF) output -raw repositorio) && \
 	aws ecr get-login-password | docker login --username AWS --password-stdin $${REPO%%/*} && \
-	docker build --platform linux/amd64 --provenance=false --target produccion -t $$REPO:latest . && \
-	docker push $$REPO:latest
+	docker build --platform linux/amd64 --provenance=false --target produccion -t $$REPO:$(ETIQUETA) . && \
+	docker push $$REPO:$(ETIQUETA)
 
 pipelines:  ## crea o actualiza los pipelines en SageMaker, con los valores que salen de Terraform
 	ROL=$$($(TF) output -raw rol_sagemaker) \
-	IMAGEN=$$($(TF) output -raw repositorio):latest \
+	IMAGEN=$$($(TF) output -raw repositorio):$(ETIQUETA) \
 	BUCKET=$$($(TF) output -raw bucket) \
 	MLFLOW=$$($(TF) output -raw mlflow) \
+	COMMIT=$(ETIQUETA) \
 	uv run python -m orquestacion.desplegar
 
-entrenar:
-	aws sagemaker start-pipeline-execution --pipeline-name demanda-entrenamiento \
-	  --pipeline-parameters Name=Hasta,Value=$(HASTA)
+entrenar:  ## espera a que termine (~10 min) y falla si el modelo se rechaza
+	uv run python -m orquestacion.ejecutar demanda-entrenamiento Hasta=$(HASTA)
 
 predecir:
-	aws sagemaker start-pipeline-execution --pipeline-name demanda-prediccion \
-	  --pipeline-parameters Name=Fecha,Value=$(FECHA)
+	uv run python -m orquestacion.ejecutar demanda-prediccion Fecha=$(FECHA)
+
+promover: init  ## el modelo "candidato" pasa a producción
+	MLFLOW_TRACKING_URI=$$($(TF) output -raw mlflow) uv run python -m pipeline.promover
 
 mlflow:  ## un enlace a la interfaz de MLflow (vale 5 minutos)
 	aws sagemaker create-presigned-mlflow-app-url --arn $$($(TF) output -raw mlflow) --query AuthorizedUrl --output text

@@ -56,4 +56,16 @@ resource "aws_ecr_repository" "imagen" {
   name         = local.nombre
   force_delete = true # igual: se borra aunque tenga imágenes
 }
-# La imagen la construye y la sube `make imagen` (Terraform no construye imágenes)
+# La imagen la construye y la sube `make imagen` (Terraform no construye imágenes), con el
+# commit como etiqueta. Cada despliegue deja una imagen nueva: guardamos solo las 10 últimas.
+resource "aws_ecr_lifecycle_policy" "imagen" {
+  repository = aws_ecr_repository.imagen.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Solo las 10 imagenes mas recientes"
+      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 10 }
+      action       = { type = "expire" }
+    }]
+  })
+}

@@ -39,13 +39,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--datos", type=Path, default=Path("data"))
     parser.add_argument("--modelo", type=Path, default=Path("data/modelo"))
     parser.add_argument("--evaluacion", type=Path, default=Path("data/evaluacion"), help="carpeta de salida")
+    parser.add_argument("--commit", default="local", help="el commit del código (lo pasa el pipeline)")
+    parser.add_argument("--ejecucion", default="local", help="la ejecución del pipeline (lo pasa el pipeline)")
     args = parser.parse_args(argv)
 
     diario = pd.read_parquet(args.datos / config.ARCHIVO_DATOS)
     modelo, metadata = cargar_modelo(args.modelo)
     metricas = evaluar(diario, modelo, pd.Timestamp(metadata["entrenado_hasta"]))
 
-    modelo_uri = registrar_experimento(modelo, metadata, metricas)
+    modelo_uri = registrar_experimento(modelo, metadata, metricas,
+                                       etiquetas={"commit": args.commit, "ejecucion": args.ejecucion})
 
     args.evaluacion.mkdir(parents=True, exist_ok=True)
     evaluacion = {**metricas, "modelo_uri": modelo_uri}  # el paso Registrar necesita saber qué modelo es

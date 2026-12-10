@@ -1,8 +1,7 @@
 name: CI
 
+# En cada PR, antes de aprobarlo. Lo que pasa después, en main, está en cd.yml
 on:
-  push:
-    branches: [main]
   pull_request:
 
 jobs:

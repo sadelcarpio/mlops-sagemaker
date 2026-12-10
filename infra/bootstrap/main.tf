@@ -3,6 +3,7 @@
 #
 #   1. Un bucket para el estado de Terraform de infra/: así tú y GitHub Actions ven el mismo estado.
 #   2. Un rol para GitHub Actions, de SOLO LECTURA, que usan los PRs para correr `terraform plan`.
+#   3. Un rol para GitHub Actions que despliega, solo desde la rama main.
 #
 # GitHub Actions entra a AWS con OIDC: GitHub firma un token que dice "soy el repo X, corriendo
 # en un PR", y AWS le da credenciales temporales solo si el rol confía en ese repo. Sin claves
@@ -87,6 +88,35 @@ resource "aws_iam_role" "plan" {
 resource "aws_iam_role_policy_attachment" "plan" {
   role       = aws_iam_role.plan.name
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+# Rol del despliegue: solo desde la rama main (o el environment "produccion", al promover).
+# Terraform crea roles de IAM, así que este rol necesita permisos de administrador: lo que lo
+# protege es en QUIÉN confía. Por eso a main solo se llega por un PR revisado.
+resource "aws_iam_role" "despliegue" {
+  name = "${local.nombre}-github-despliegue"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = [
+            "${var.github}:ref:refs/heads/main",
+            "${var.github}:environment:produccion",
+          ]
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "despliegue" {
+  role       = aws_iam_role.despliegue.name
+  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
 }
 
 output "bucket_estado" {
