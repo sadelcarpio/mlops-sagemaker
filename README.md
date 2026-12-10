@@ -46,6 +46,7 @@ Para ver qué cambió entre dos etapas: `git diff v0-recap v1-sagemaker`.
 | `v0-recap` | El punto de partida: el sistema final del webinar 1 |
 | `v1-sagemaker` | `deploy.sh` y la Lambda se reemplazan por Terraform y dos pipelines de SageMaker: un modelo solo se publica si es bueno |
 | `v2-mlflow` | MLflow en la nube para todo el equipo: experimentos y registro de modelos con versiones |
+| `v3-ci` | Cada PR corre los tests y muestra su `terraform plan`. GitHub entra a AWS sin claves (OIDC) |
 
 ## Los pipelines
 
@@ -103,8 +104,8 @@ make test          # lo mismo que corre GitHub Actions en cada push: lint + test
 make test-rapido   # lint + tests en tu máquina, sin Docker (para iterar rápido)
 ```
 
-El `Makefile` es la única fuente de verdad: CI solo llama a `make test`, así que si pasa en tu
-máquina, pasa en CI.
+El `Makefile` es la única fuente de verdad: CI solo llama a `make test`, `make formato` y `make plan`, así que si
+pasa en tu máquina, pasa en CI.
 
 El `Dockerfile` tiene dos etapas: `produccion` (la imagen que corren los pasos de SageMaker) y
 `tests` (la misma imagen + pytest + el SDK de SageMaker + los tests).
@@ -125,6 +126,7 @@ Requisitos: una cuenta de AWS, la [CLI de AWS](https://docs.aws.amazon.com/cli/l
 
 ```bash
 aws login                      # o aws configure
+make bootstrap GITHUB=usuario/repo   # una sola vez: el bucket del estado y el rol de GitHub Actions
 make desplegar                 # infraestructura (Terraform) + imagen (ECR) + pipelines (SageMaker)
 
 make entrenar                  # entrena con los datos hasta hoy: ~10 min
@@ -143,6 +145,7 @@ La infraestructura está en `infra/`, escrita en Terraform:
 
 | Archivo | Qué crea |
 |---|---|
+| `infra/bootstrap/main.tf` | Lo que va antes que todo, una sola vez: el bucket del estado y el rol de los PRs |
 | `infra/main.tf` | El bucket S3 y el repositorio de imágenes (ECR) |
 | `infra/sagemaker.tf` | El rol con el que corren los pipelines y la programación diaria de la predicción |
 | `infra/mlflow.tf` | La MLflow App del proyecto y el rol con el que guarda los modelos en S3 |
@@ -157,7 +160,7 @@ código del modelo. Docker construye la imagen.
 - **Declarado, no ordenado.** `deploy.sh` decía *qué hacer* ("si no existe el rol, créalo").
   Los archivos `.tf` dicen *cómo debe quedar*; Terraform compara con lo que hay y hace solo lo necesario.
 - **`terraform plan` antes de tocar nada.** Muestra qué se va a crear, cambiar o borrar.
-- **Sabe qué creó.** Lo guarda en el *estado* (`infra/terraform.tfstate`, fuera de git).
+- **Sabe qué creó.** Lo guarda en el *estado*, un archivo en S3 (`demanda-sein-terraform-<cuenta>`).
   Por eso `make destruir` borra todo sin una lista a mano como `destroy.sh`.
 
 **Costo:** cada paso usa una `ml.t3.medium` (~US$ 0.05 por hora) durante unos minutos: una
@@ -186,6 +189,42 @@ El código no sabe dónde está MLflow: lo decide la variable `MLFLOW_TRACKING_U
 `sqlite:///mlflow.db`; en SageMaker, el ARN de la MLflow App (lo pone `orquestacion/pipelines.py`).
 Para usar el MLflow de la nube desde tu laptop:
 `export MLFLOW_TRACKING_URI=$(terraform -chdir=infra output -raw mlflow)`.
+
+## CI: cada PR muestra qué cambiaría en AWS
+
+Antes, desplegar era correr `make desplegar` desde una laptop y esperar que todo saliera bien.
+Ahora cada cambio entra por un **pull request**, y en cada PR GitHub Actions
+(`.github/workflows/ci.yml`):
+
+1. Corre los tests (`make test`): el código del modelo y la definición de los pipelines.
+2. Revisa el formato de Terraform (`make formato`). No lo arregla: si falla, lo arreglas en tu
+   máquina con `terraform fmt -recursive infra` y vuelves a hacer push.
+3. Corre `terraform plan` contra la cuenta real y **lo comenta en el PR**: quien revisa ve el
+   código y también qué va a crear, cambiar o borrar en AWS.
+
+**GitHub entra a AWS sin claves (OIDC).** No hay ningún `AWS_SECRET_ACCESS_KEY` en GitHub.
+GitHub firma un token que dice "soy el repo `usuario/repo`, en un PR" (con el ID numérico del
+usuario y del repo: si alguien borra el repo y crea otro con el mismo nombre, no hereda el
+acceso); AWS lo verifica y le da credenciales que duran una hora, solo para el rol `demanda-sein-github-plan`. Ese rol confía
+únicamente en los PRs de este repo y **solo puede leer**: un PR no puede cambiar nada en AWS.
+
+**El estado de Terraform vive en S3.** Hasta la v2 estaba en tu laptop: GitHub Actions no lo
+veía, y dos personas desplegando a la vez lo podían corromper. Ahora está en un bucket con
+versiones, y `use_lockfile` hace que solo uno pueda aplicar cambios a la vez.
+
+**Lo que va antes que todo (`make bootstrap`).** El bucket del estado y el rol de GitHub no
+pueden vivir en el estado que ellos mismos guardan. Están en `infra/bootstrap/`, que se aplica
+una sola vez con tu perfil de administrador y guarda su estado en tu laptop.
+
+Para usarlo en tu propio fork:
+
+```bash
+make bootstrap GITHUB=usuario/repo                  # una vez
+gh variable set AWS_CUENTA --body <id de tu cuenta> # para que el workflow sepa a qué rol entrar
+```
+
+> Si ya desplegaste la v2, tu estado está en `infra/terraform.tfstate`. Para moverlo al bucket:
+> `terraform -chdir=infra init -migrate-state -backend-config=bucket=demanda-sein-terraform-<cuenta>`
 
 ## Preguntas frecuentes
 
@@ -217,6 +256,11 @@ las 7 pm en Perú, para el servidor ya es "mañana" (`config.hoy()`, con su test
 **¿Qué pasó con el monitoreo del webinar 1?** Queda fuera de este webinar, que se enfoca en la
 infraestructura y el despliegue. La idea es la misma: si el error de la última semana supera el
 umbral, ejecutar el pipeline de entrenamiento.
+
+**¿El ID de la cuenta de AWS es un secreto?** No: AWS lo dice explícitamente, y aparece en
+cada ARN del `terraform plan` que se comenta en los PRs. Lo que protege la cuenta son los roles y
+en quién confían. Igual no está escrito en el código (`vars.AWS_CUENTA`), para que el repo
+funcione en cualquier cuenta.
 
 **¿Por qué XGBoost falla tanto con la cuarentena?** Los árboles no extrapolan: nunca vieron una
 demanda de 4,000 MW y no pueden predecirla. Hasta que se reentrenan con datos nuevos.

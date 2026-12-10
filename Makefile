@@ -1,14 +1,18 @@
 # Uso:
 #   make test               lint + tests DENTRO del contenedor (igual que CI)
-#   make test-rapido        lint + tests en tu máquina, sin Docker
+#   make test-rapido        lint + tests en tu máquina, sin Docker (incluye `make formato`)
+#   make formato            revisa el formato de Terraform (para arreglarlo: terraform fmt -recursive infra)
+#   make bootstrap GITHUB=usuario/repo   una sola vez: el estado en S3 y el acceso de GitHub Actions
+#   make plan               qué cambiaría en AWS, sin tocar nada (lo mismo que se ve en cada PR)
 #   make desplegar          crea o actualiza todo en AWS: infraestructura, imagen y pipelines
 #   make entrenar           ejecuta el pipeline de entrenamiento (HASTA=2020-04-15 para "viajar en el tiempo")
 #   make predecir           ejecuta el pipeline de predicción (FECHA=2020-04-20, por defecto hoy)
 #   make mlflow             un enlace a la interfaz de MLflow
 #   make destruir           borra todo lo que creó `make desplegar`
-.PHONY: test test-rapido desplegar imagen pipelines entrenar predecir mlflow destruir
+.PHONY: test test-rapido formato bootstrap init plan desplegar imagen pipelines entrenar predecir mlflow destruir
 
 TF = terraform -chdir=infra
+CUENTA = $(shell aws sts get-caller-identity --query Account --output text)
 HASTA ?= hoy
 FECHA ?= hoy
 
@@ -16,12 +20,27 @@ test:  ## lint + tests DENTRO del contenedor, exactamente lo que corre GitHub Ac
 	docker build --target tests -t demanda-tests .
 	docker run --rm demanda-tests
 
-test-rapido:  ## lint + tests en tu máquina, para iterar rápido
+test-rapido: formato  ## lint + tests en tu máquina, para iterar rápido
 	uv run ruff check pipeline orquestacion tests
 	uv run pytest
 
-desplegar:
-	$(TF) init -input=false
+formato:  ## solo revisa, no cambia nada: igual que en cada PR
+	terraform fmt -check -recursive infra
+
+bootstrap:  ## una sola vez, con tu perfil de administrador (infra/bootstrap/main.tf)
+	terraform -chdir=infra/bootstrap init -input=false
+	terraform -chdir=infra/bootstrap apply -var github=$(GITHUB_ID)
+
+# Cómo se identifica el repo en el token de GitHub: repo:usuario@<id>/repositorio@<id>
+GITHUB_ID = $(shell gh api repos/$(GITHUB)/actions/oidc/customization/sub --jq .sub_claim_prefix)
+
+init:  ## conecta Terraform con su estado en S3 (el bucket que creó `make bootstrap`)
+	$(TF) init -input=false -backend-config=bucket=demanda-sein-terraform-$(CUENTA)
+
+plan: init  ## solo lee: no necesita el candado del estado (-lock=false)
+	$(TF) plan -input=false -lock=false -out=plan.tfplan
+
+desplegar: init
 	$(TF) apply           # 1. la infraestructura
 	$(MAKE) imagen        # 2. la imagen con el código
 	$(MAKE) pipelines     # 3. los pipelines
