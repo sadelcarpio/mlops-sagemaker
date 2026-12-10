@@ -4,8 +4,9 @@
 #   make desplegar          crea o actualiza todo en AWS: infraestructura, imagen y pipelines
 #   make entrenar           ejecuta el pipeline de entrenamiento (HASTA=2020-04-15 para "viajar en el tiempo")
 #   make predecir           ejecuta el pipeline de predicción (FECHA=2020-04-20, por defecto hoy)
+#   make mlflow             un enlace a la interfaz de MLflow
 #   make destruir           borra todo lo que creó `make desplegar`
-.PHONY: test test-rapido desplegar imagen pipelines entrenar predecir destruir
+.PHONY: test test-rapido desplegar imagen pipelines entrenar predecir mlflow destruir
 
 TF = terraform -chdir=infra
 HASTA ?= hoy
@@ -35,6 +36,7 @@ pipelines:  ## crea o actualiza los pipelines en SageMaker, con los valores que 
 	ROL=$$($(TF) output -raw rol_sagemaker) \
 	IMAGEN=$$($(TF) output -raw repositorio):latest \
 	BUCKET=$$($(TF) output -raw bucket) \
+	MLFLOW=$$($(TF) output -raw mlflow) \
 	uv run python -m orquestacion.desplegar
 
 entrenar:
@@ -44,6 +46,9 @@ entrenar:
 predecir:
 	aws sagemaker start-pipeline-execution --pipeline-name demanda-prediccion \
 	  --pipeline-parameters Name=Fecha,Value=$(FECHA)
+
+mlflow:  ## un enlace a la interfaz de MLflow (vale 5 minutos)
+	aws sagemaker create-presigned-mlflow-app-url --arn $$($(TF) output -raw mlflow) --query AuthorizedUrl --output text
 
 destruir:  ## borra todo, incluidos los datos en S3. El "-" sigue aunque el pipeline ya no exista
 	-aws sagemaker delete-pipeline --pipeline-name demanda-entrenamiento

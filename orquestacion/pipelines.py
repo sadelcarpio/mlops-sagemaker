@@ -1,6 +1,6 @@
 """Los dos pipelines de SageMaker.
 
-    Entrenamiento:  Ingesta -> Entrenamiento -> Evaluacion -> ¿MAPE <= umbral? -- sí --> Publicar
+    Entrenamiento:  Ingesta -> Entrenamiento -> Evaluacion -> ¿MAPE <= umbral? -- sí --> Registrar
                                                                              \\-- no --> Rechazado
     Prediccion:     Ingesta -> Prediccion      (todos los días, lo lanza EventBridge Scheduler)
 
@@ -34,6 +34,7 @@ class Entorno:
     rol: str  # el rol IAM con el que corren los pasos
     imagen: str  # la imagen Docker en ECR
     bucket: str  # el bucket S3 del proyecto
+    mlflow: str  # el ARN de la MLflow App: experimentos y registro de modelos
     sesion: PipelineSession
 
 
@@ -55,6 +56,7 @@ def paso(entorno: Entorno, nombre: str, modulo: str, entradas: dict | None = Non
         entrypoint=["python", "-m", modulo],
         instance_count=1,
         instance_type=INSTANCIA,
+        env={"MLFLOW_TRACKING_URI": entorno.mlflow},  # todos los pasos hablan con el MLflow del proyecto
         base_job_name=f"demanda-{nombre.lower()}",
         sagemaker_session=entorno.sesion,
     )
@@ -95,15 +97,14 @@ def pipeline_entrenamiento(entorno: Entorno) -> Pipeline:
                       entradas={"datos": salida(ingesta, "datos"), "modelo": salida(entrenamiento, "modelo")},
                       salidas={"evaluacion": None},
                       archivos=[archivo_evaluacion])
-    publicar = paso(entorno, "Publicar", "pipeline.publicar",
-                    entradas={"modelo": salida(entrenamiento, "modelo")},
-                    salidas={"vigente": f"s3://{entorno.bucket}/modelo-vigente"})
+    registrar = paso(entorno, "Registrar", "pipeline.registrar",
+                     entradas={"evaluacion": salida(evaluacion, "evaluacion")})
 
     mape = JsonGet(step_name=evaluacion.name, property_file=archivo_evaluacion, json_path="mape")
     aprobacion = ConditionStep(
         name="MapeAceptable",
         conditions=[ConditionLessThanOrEqualTo(left=mape, right=umbral)],
-        if_steps=[publicar],
+        if_steps=[registrar],
         else_steps=[FailStep(name="Rechazado",
                              error_message=Join(on=" ", values=["El MAPE supera el umbral de", umbral, "%"]))],
     )
@@ -116,8 +117,7 @@ def pipeline_prediccion(entorno: Entorno) -> Pipeline:
 
     ingesta = paso(entorno, "Ingesta", "pipeline.ingest", salidas={"datos": None})
     prediccion = paso(entorno, "Prediccion", "pipeline.predict",
-                      entradas={"datos": salida(ingesta, "datos"),
-                                "modelo": f"s3://{entorno.bucket}/modelo-vigente"},
+                      entradas={"datos": salida(ingesta, "datos")},  # el modelo lo trae de MLflow
                       salidas={"predicciones": f"s3://{entorno.bucket}/predicciones"},
                       argumentos=["--fecha", fecha])
     return Pipeline(name="demanda-prediccion", parameters=[fecha],

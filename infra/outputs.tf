@@ -11,3 +11,7 @@ output "bucket" {
 output "rol_sagemaker" {
   value = aws_iam_role.sagemaker.arn
 }
+
+output "mlflow" {
+  value = aws_sagemaker_mlflow_app.mlflow.arn
+}
